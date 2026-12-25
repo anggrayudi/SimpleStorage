@@ -1,9 +1,13 @@
 package com.anggrayudi.storage
 
 import android.content.Context
+import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
 import com.anggrayudi.storage.transfer.TransferResult
 import com.anggrayudi.storage.transfer.getOrNull
 import com.anggrayudi.storage.transfer.isSuccess
+import io.mockk.every
+import io.mockk.mockk
 import java.io.File
 import java.util.zip.ZipFile
 import kotlinx.coroutines.runBlocking
@@ -17,6 +21,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
@@ -182,6 +187,65 @@ class StorageFileTransferTest {
         sources = listOf("Download/a.txt", "Download/sub/b.txt"),
       )
     assertEquals(setOf("a.txt", "sub/b.txt"), entries)
+  }
+
+  /**
+   * A folder of the Downloads provider with a MediaStore document ID, as older pickers return it.
+   * Such an ID says nothing about where the folder is. [files] maps names to contents.
+   */
+  private fun mediaStoreFolder(id: Int, name: String, files: Map<String, String>): DocumentFile {
+    fun document(documentId: String, displayName: String, parent: DocumentFile?): DocumentFile =
+      mockk(relaxed = true) {
+        every { uri } returns
+          Uri.parse(
+            "content://com.android.providers.downloads.documents/tree/msd%3A$id/document/" +
+              Uri.encode(documentId)
+          )
+        every { getName() } returns displayName
+        every { parentFile } returns parent
+        every { exists() } returns true
+        every { canRead() } returns true
+        every { isFile } returns (parent != null)
+        every { isDirectory } returns (parent == null)
+      }
+    val folder = document("msd:$id", name, parent = null)
+    val children =
+      files.entries.mapIndexed { index, (fileName, content) ->
+        document("msf:$id$index", fileName, folder).also {
+          shadowOf(context.contentResolver).registerInputStreamSupplier(it.uri) {
+            content.byteInputStream()
+          }
+        }
+      }
+    every { folder.listFiles() } returns children.toTypedArray()
+    return folder
+  }
+
+  private fun zip(vararg folders: DocumentFile): Map<String, String> = runBlocking {
+    val archive = tempFolder.newFile("archive.zip")
+    val result =
+      folders
+        .map { it.toStorageFile(context) }
+        .zipTo(storageFile(archive)) { checkAvailableSpace = false }
+    assertTrue("zip failed: $result", result.isSuccess)
+    ZipFile(archive).use { zip ->
+      zip.entries().asSequence().associate { entry ->
+        entry.name to zip.getInputStream(entry).use { it.readBytes().decodeToString() }
+      }
+    }
+  }
+
+  @Test
+  fun `zipTo stores a folder with a MediaStore ID under its own name`() {
+    val folder = mediaStoreFolder(1, "photos", mapOf("a.txt" to "a"))
+    assertEquals(mapOf("photos/a.txt" to "a"), zip(folder))
+  }
+
+  @Test
+  fun `zipTo keeps every folder when their MediaStore IDs hide that they differ`() {
+    val first = mediaStoreFolder(1, "photos", mapOf("a.txt" to "a"))
+    val second = mediaStoreFolder(2, "photos", mapOf("b.txt" to "b"))
+    assertEquals(mapOf("photos/a.txt" to "a", "photos/b.txt" to "b"), zip(first, second))
   }
 
   @Test

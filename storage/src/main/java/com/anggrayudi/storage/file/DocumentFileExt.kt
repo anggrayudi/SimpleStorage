@@ -1325,6 +1325,20 @@ private fun DocumentFile.walkFileTreeAndGetFilesOnly(): List<DocumentFile> {
 }
 
 /**
+ * Absolute path, unless the folder was granted by a MediaStore ID of the Downloads provider. Such
+ * an ID hides the parents, so different folders may share a path and only the ID tells them apart.
+ */
+private fun DocumentFile.getUniquePath(context: Context): String {
+  if (isDownloadsDocument) {
+    val grantedFolderId = generateSequence(this) { it.parentFile }.last().id
+    if (grantedFolderId.startsWith("msd:")) {
+      return "/${grantedFolderId.replace(':', '-')}/${getBasePath(context)}"
+    }
+  }
+  return getAbsolutePath(context)
+}
+
+/**
  * Files inside [folderPaths] are stored under that folder's name, the others relative to their
  * topmost parent. Folders sharing a name keep the parents that tell them apart, otherwise their
  * files would collide.
@@ -1431,7 +1445,7 @@ public fun List<DocumentFile>.compressToZip(
 
   val srcFolders =
     directories
-      .map { EntryFile(it, it.getAbsolutePath(context)) }
+      .map { EntryFile(it, it.getUniquePath(context)) }
       .distinctBy { it.path }
       .toMutableList()
   DocumentFileCompat.findUniqueParents(context, srcFolders.map { it.path }).forEach { parent ->
