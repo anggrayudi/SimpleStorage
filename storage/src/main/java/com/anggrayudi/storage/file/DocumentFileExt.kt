@@ -1325,6 +1325,40 @@ private fun DocumentFile.walkFileTreeAndGetFilesOnly(): List<DocumentFile> {
 }
 
 /**
+ * Files inside [folderPaths] are stored under that folder's name, the others relative to their
+ * topmost parent. Folders sharing a name keep the parents that tell them apart, otherwise their
+ * files would collide.
+ */
+private fun zipEntryPaths(filePaths: List<String>, folderPaths: List<String>): List<String> {
+  fun String.isInside(folder: String) = folder.isEmpty() || startsWith("$folder/")
+
+  fun String.topmostParentIn(folders: Collection<String>) =
+    folders.filter { isInside(it) }.minByOrNull { it.length }
+
+  val folderNames = folderPaths.associateWith { folder ->
+    val segments = folder.split('/')
+    (1..segments.size)
+      .map { segments.takeLast(it).joinToString("/") }
+      .firstOrNull { name -> folderPaths.none { it != folder && "/$it".endsWith("/$name") } }
+      ?: folder
+  }
+  val looseFileParents =
+    filePaths
+      .filter { it.topmostParentIn(folderPaths) == null }
+      .map { it.substringBeforeLast('/', "") }
+      .distinct()
+
+  return filePaths.map { path ->
+    val folder = path.topmostParentIn(folderPaths)
+    if (folder != null) {
+      folderNames.getValue(folder) + path.removePrefix(folder)
+    } else {
+      path.removePrefix(path.topmostParentIn(looseFileParents).orEmpty()).trim('/')
+    }
+  }
+}
+
+/**
  * The returned flow is main-safe: it already flows on [Dispatchers.IO], so it can be
  * collected from any thread, including the main thread.
  *
@@ -1350,7 +1384,7 @@ public fun List<DocumentFile>.compressToZip(
   send(ZipCompressionResult.CountingFiles)
   val treeFiles = ArrayList<DocumentFile>(size)
   val mediaFiles = ArrayList<DocumentFile>(size)
-  var foldersBasePath = mutableListOf<String>()
+  val foldersBasePath = mutableListOf<String>()
   val directories = mutableListOf<DocumentFile>()
   for (srcFile in distinctBy { it.uri }) {
     if (srcFile.exists()) {
@@ -1388,7 +1422,7 @@ public fun List<DocumentFile>.compressToZip(
   /storage/emulated/0/Movies/Horror
   Then eleminate /storage/emulated/0/Movies/Horror from the list and archive all files under /storage/emulated/0/Movies, included Horror
    */
-  class EntryFile(val file: DocumentFile, var path: String) {
+  class EntryFile(val file: DocumentFile, val path: String) {
 
     override fun equals(other: Any?) = this === other || other is EntryFile && path == other.path
 
@@ -1439,31 +1473,8 @@ public fun List<DocumentFile>.compressToZip(
   }
 
   val entryFiles = ArrayList<EntryFile>(totalFiles)
-  treeFiles.forEach { entryFiles.add(EntryFile(it, it.getBasePath(context))) }
-  val parentPaths =
-    DocumentFileCompat.findUniqueParents(
-        context,
-        entryFiles.map { "/" + it.path.substringBeforeLast('/') },
-      )
-      .map { it.trim('/') }
-  foldersBasePath =
-    DocumentFileCompat.findUniqueParents(context, foldersBasePath.map { "/$it" })
-      .map { it.trim('/') }
-      .toMutableList()
-  entryFiles.forEach { entry ->
-    for (parentPath in parentPaths) {
-      if (entry.path.startsWith(parentPath)) {
-        val delimiter =
-          if (parentPath in foldersBasePath) {
-            parentPath.substringBefore('/', "")
-          } else {
-            parentPath
-          }
-        entry.path = entry.path.substringAfter(delimiter).trim('/')
-        break
-      }
-    }
-  }
+  val entryPaths = zipEntryPaths(treeFiles.map { it.getBasePath(context) }, foldersBasePath)
+  treeFiles.forEachIndexed { index, file -> entryFiles.add(EntryFile(file, entryPaths[index])) }
   mediaFiles.forEach { entryFiles.add(EntryFile(it, it.fullName)) }
   val duplicateFiles = entryFiles.groupingBy { it }.eachCount().filterValues { it > 1 }
   if (duplicateFiles.isNotEmpty()) {

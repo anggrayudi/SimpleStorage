@@ -125,12 +125,27 @@ class TransferHappyPathTest {
     val unzipResult = storageFile(zipFile).unzipTo(storageFile(unzipDir))
     assertTrue("unzip failed: $unzipResult", unzipResult.isSuccess)
 
-    val extracted = unzipDir.walkTopDown().filter { it.isFile }.associateBy { it.name }
-    assertEquals(setOf("file1.txt", "file2.txt", "file3.txt", "file4.txt"), extracted.keys)
-    assertEquals(File(root, "file1.txt").md5(), extracted.getValue("file1.txt").md5())
-    assertEquals(File(subA, "file2.txt").md5(), extracted.getValue("file2.txt").md5())
-    assertEquals(File(subB, "file3.txt").md5(), extracted.getValue("file3.txt").md5())
-    assertEquals(File(subB, "file4.txt").md5(), extracted.getValue("file4.txt").md5())
+    val extracted =
+      unzipDir.walkTopDown().filter { it.isFile }.associateBy { it.relativeTo(unzipDir).path }
+    assertEquals(
+      setOf(
+        "root/file1.txt",
+        "root/subA/file2.txt",
+        "root/subA/subB/file3.txt",
+        "root/subA/subB/file4.txt",
+      ),
+      extracted.keys,
+    )
+    assertEquals(File(root, "file1.txt").md5(), extracted.getValue("root/file1.txt").md5())
+    assertEquals(File(subA, "file2.txt").md5(), extracted.getValue("root/subA/file2.txt").md5())
+    assertEquals(
+      File(subB, "file3.txt").md5(),
+      extracted.getValue("root/subA/subB/file3.txt").md5(),
+    )
+    assertEquals(
+      File(subB, "file4.txt").md5(),
+      extracted.getValue("root/subA/subB/file4.txt").md5(),
+    )
   }
 
   // TC-14: Invalid target

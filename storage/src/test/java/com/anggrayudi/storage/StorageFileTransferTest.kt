@@ -5,6 +5,7 @@ import com.anggrayudi.storage.transfer.TransferResult
 import com.anggrayudi.storage.transfer.getOrNull
 import com.anggrayudi.storage.transfer.isSuccess
 import java.io.File
+import java.util.zip.ZipFile
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -115,6 +116,72 @@ class StorageFileTransferTest {
     assertTrue("unzip failed: $unzipResult", unzipResult.isSuccess)
     val extracted = unzipDir.walkTopDown().filter { it.isFile }.map { it.name }.toSet()
     assertEquals(setOf("a.txt", "b.txt"), extracted)
+  }
+
+  /** Creates the files under external storage, zips [sources] and returns the archive's entries. */
+  private fun zipEntriesOf(files: List<String>, sources: List<String>): Set<String> = runBlocking {
+    val external = android.os.Environment.getExternalStorageDirectory()
+    files.forEach { path -> File(external, path).apply { parentFile!!.mkdirs() }.writeText(path) }
+    val archive = File(external, "entries.zip").apply { createNewFile() }
+    val result =
+      sources
+        .map { storageFile(File(external, it)) }
+        .zipTo(storageFile(archive)) { checkAvailableSpace = false }
+    assertTrue("zip failed: $result", result.isSuccess)
+    ZipFile(archive).use { zip -> zip.entries().asSequence().map { it.name }.toSet() }
+  }
+
+  @Test
+  fun `zipTo stores a deeply nested folder under its own name`() {
+    val entries =
+      zipEntriesOf(
+        files = listOf("Download/backup/photos/a.txt", "Download/backup/photos/sub/b.txt"),
+        sources = listOf("Download/backup/photos"),
+      )
+    assertEquals(setOf("photos/a.txt", "photos/sub/b.txt"), entries)
+  }
+
+  @Test
+  fun `zipTo keeps the folder structure when only sub folders have files`() {
+    val entries =
+      zipEntriesOf(files = listOf("album/x/1.txt", "album/y/1.txt"), sources = listOf("album"))
+    assertEquals(setOf("album/x/1.txt", "album/y/1.txt"), entries)
+  }
+
+  @Test
+  fun `zipTo tells same-named folders apart by their parents`() {
+    val entries =
+      zipEntriesOf(
+        files = listOf("Download/A/src/x.txt", "Download/B/src/x.txt"),
+        sources = listOf("Download/A/src", "Download/B/src"),
+      )
+    assertEquals(setOf("A/src/x.txt", "B/src/x.txt"), entries)
+  }
+
+  @Test
+  fun `zipTo names a loose file in the storage root`() {
+    val entries = zipEntriesOf(files = listOf("report.txt"), sources = listOf("report.txt"))
+    assertEquals(setOf("report.txt"), entries)
+  }
+
+  @Test
+  fun `zipTo does not mix up folders whose names share a prefix`() {
+    val entries =
+      zipEntriesOf(
+        files = listOf("Download/Music/a.txt", "Download/Music Indo/b.txt"),
+        sources = listOf("Download/Music/a.txt", "Download/Music Indo"),
+      )
+    assertEquals(setOf("a.txt", "Music Indo/b.txt"), entries)
+  }
+
+  @Test
+  fun `zipTo keeps loose files relative to their topmost parent`() {
+    val entries =
+      zipEntriesOf(
+        files = listOf("Download/a.txt", "Download/sub/b.txt"),
+        sources = listOf("Download/a.txt", "Download/sub/b.txt"),
+      )
+    assertEquals(setOf("a.txt", "sub/b.txt"), entries)
   }
 
   @Test
