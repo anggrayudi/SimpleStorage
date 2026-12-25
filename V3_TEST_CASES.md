@@ -297,6 +297,9 @@ granted volumes on every API level.
 | TC-96 | P1 | `pickMedia` returns the picked image | seed an image, open the Photo Picker, tap the thumbnail, tap "Done" | non-empty list, readable | **PASS** |
 | TC-97 | P1 | `pickMedia` canceled | open the Photo Picker, press Back | empty list, no hang | **PASS** |
 | TC-98 | P0 | Folder picked at the Downloads root stays usable | `pickFolder` opened at Downloads, tap "USE THIS FOLDER" on the root itself; feed the returned tree URI to `StorageFile.from` and write a file into it | resolves to a writable folder and the write succeeds | **regression case** — the tree URI a picker hands back at the Downloads root matches none of `toWritableDownloadsDocumentFile`'s known path shapes, and `fromUri` used to turn that `null` into "no such folder" |
+| TC-99 | P1 | Zip a picked folder | seed `Documents/<tmp>/photos/{a.txt,sub/b.txt}`, pick `photos`, `zipTo` an archive | entries are `photos/a.txt` and `photos/sub/b.txt`, contents intact | **PASS** |
+| TC-100 | P1 | Zip a picked folder of the Downloads provider | same tree below `Download`, picked from the picker's Downloads root | same entries as TC-99 | **PASS**. On API 36 the picker hands back a `raw:` document ID; `msd:` IDs are covered by `StorageFileTransferTest` |
+| TC-101 | P1 | Zip the picked Downloads root | pick the Downloads root itself, `zipTo` an archive | seeded entries sit below `<root name>/<tmp>/photos/` | **PASS** |
 
 Bug found by TC-95: `requestStoragePermission()` returned **false on every device from API 33**,
 after showing a permission dialog the platform silently denies. `StoragePermissionContract` always

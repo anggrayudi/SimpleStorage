@@ -3,7 +3,11 @@ package com.anggrayudi.storage
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.documentfile.provider.DocumentFile
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -17,12 +21,17 @@ import com.anggrayudi.storage.access.StorageAccessManager
 import com.anggrayudi.storage.contract.FileCreationResult
 import com.anggrayudi.storage.contract.FilePickerResult
 import com.anggrayudi.storage.contract.FolderPickerResult
+import com.anggrayudi.storage.contract.OpenFolderPickerContract
 import com.anggrayudi.storage.file.CreateMode
+import com.anggrayudi.storage.file.DocumentFileCompat
 import com.anggrayudi.storage.media.FileDescription
 import com.anggrayudi.storage.media.MediaStoreCompat
+import com.anggrayudi.storage.transfer.isSuccess
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
+import java.util.zip.ZipFile
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
@@ -32,12 +41,14 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Group 10 - the interactive half of [StorageAccessManager] (V3_TEST_CASES.md TC-90..TC-95).
+ * Group 10 - the interactive half of [StorageAccessManager] (V3_TEST_CASES.md TC-90..TC-97,
+ * TC-99..TC-101).
  *
  * Every picker here suspends until the system UI answers, so each test starts the call on Main,
  * drives DocumentsUI / the Photo Picker with UiAutomator from the instrumentation thread, and then
@@ -219,6 +230,119 @@ class StorageAccessUiTest {
     val deferred = startOnMain { it.requestStoragePermission() }
     val granted = withTimeout(TimeUnit.SECONDS.toMillis(20)) { deferred.await() }
     assertTrue("API 30+ must report permission granted without any dialog", granted)
+  }
+
+  // TC-99: a picked folder is zipped under its own name, without its parents
+  @Test
+  fun tc99_zipPickedFolder() =
+    withZipSource(Environment.DIRECTORY_DOCUMENTS, "tc99") { source ->
+      val folder =
+        pickFolder(
+          DocumentFileCompat.EXTERNAL_STORAGE_AUTHORITY,
+          "primary:Documents/${source.name}/photos",
+          "TC-99",
+        )
+      assertEquals(mapOf("photos/a.txt" to "a", "photos/sub/b.txt" to "b"), zip(folder))
+    }
+
+  // TC-100: same for a folder of the Downloads provider (`raw:` document ID)
+  @Test
+  fun tc100_zipPickedDownloadsFolder() =
+    withZipSource(Environment.DIRECTORY_DOWNLOADS, "tc100") { source ->
+      val folder =
+        pickFolder(DocumentFileCompat.DOWNLOADS_FOLDER_AUTHORITY, "downloads", "TC-100") {
+          scrollToAndTapText(source.name, "TC-100: seeded folder")
+          scrollToAndTapText("photos", "TC-100: folder to zip")
+        }
+      assertEquals("photos", folder.name)
+      assertEquals(mapOf("photos/a.txt" to "a", "photos/sub/b.txt" to "b"), zip(folder))
+    }
+
+  // TC-101: the Downloads root itself can be picked, and keeps everything below it
+  @Test
+  fun tc101_zipPickedDownloadsRoot() =
+    withZipSource(Environment.DIRECTORY_DOWNLOADS, "tc101") { source ->
+      val folder = pickFolder(DocumentFileCompat.DOWNLOADS_FOLDER_AUTHORITY, "downloads", "TC-101")
+      val seeded = zip(folder).filterKeys { source.name in it }
+      val root = "${folder.name}/${source.name}/photos"
+      assertEquals(mapOf("$root/a.txt" to "a", "$root/sub/b.txt" to "b"), seeded)
+    }
+
+  /** Runs [block] with a public folder that holds `photos/a.txt` and `photos/sub/b.txt`. */
+  private fun withZipSource(directory: String, prefix: String, block: (File) -> Unit) {
+    assumeTrue("needs raw access to public folders", Build.VERSION.SDK_INT >= 30)
+    val source =
+      File(
+        Environment.getExternalStoragePublicDirectory(directory),
+        "${prefix}_${System.currentTimeMillis()}",
+      )
+    try {
+      check(File(source, "photos/sub").mkdirs()) { "could not create $source" }
+      File(source, "photos/a.txt").writeText("a")
+      File(source, "photos/sub/b.txt").writeText("b")
+      block(source)
+    } finally {
+      source.deleteRecursively()
+    }
+  }
+
+  /**
+   * Grants a folder of the given provider. `pickFolder()` only takes a [StoragePath], which cannot
+   * point at the Downloads provider, so this launches the same contract with a raw initial URI.
+   */
+  private fun pickFolder(
+    authority: String,
+    documentId: String,
+    what: String,
+    navigate: () -> Unit = {},
+  ): DocumentFile = runBlocking {
+    val result = CompletableDeferred<FolderPickerResult>()
+    val picker = OpenFolderPickerContract(context)
+    val contract =
+      object : ActivityResultContract<Unit, FolderPickerResult>() {
+        override fun createIntent(context: Context, input: Unit): Intent =
+          picker
+            .createIntent(context, OpenFolderPickerContract.Options())
+            .putExtra(
+              DocumentsContract.EXTRA_INITIAL_URI,
+              DocumentsContract.buildDocumentUri(authority, documentId),
+            )
+
+        override fun parseResult(resultCode: Int, intent: Intent?): FolderPickerResult =
+          picker.parseResult(resultCode, intent)
+      }
+    scenario.onActivity { activity ->
+      activity.activityResultRegistry.register(what, contract) { result.complete(it) }.launch(Unit)
+    }
+
+    waitForSystemUi("$what: folder picker")
+    navigate()
+    tapText("use this folder", "$what: folder picker")
+    tapText("allow", "$what: grant confirmation")
+
+    val picked = withTimeout(callTimeout) { result.await() }
+    assertTrue("expected Picked but was $picked", picked is FolderPickerResult.Picked)
+    val folder = (picked as FolderPickerResult.Picked).folder
+    assertEquals(authority, folder.uri.authority)
+    println("$what: picked ${folder.uri}")
+    folder
+  }
+
+  /** Zips [folder] and returns the archive's entry names with their contents. */
+  private fun zip(folder: DocumentFile): Map<String, String> = runBlocking {
+    val playground = newPlaygroundDir("zip")
+    try {
+      val archive = File(playground, "archive.zip").apply { createNewFile() }
+      val result = listOf(folder.toStorageFile(context)).zipTo(StorageFile.from(context, archive))
+      assertTrue("zip failed: $result", result.isSuccess)
+      ZipFile(archive).use { zip ->
+        zip.entries().asSequence().associate { entry ->
+          entry.name to zip.getInputStream(entry).use { it.readBytes().decodeToString() }
+        }
+      }
+    } finally {
+      playground.deleteRecursivelyOrThrow()
+    }
   }
 
   /**
